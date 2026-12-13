@@ -239,6 +239,14 @@
           <span class="switch-label">按执行时间线性缩放步数范围</span>
           <p class="hint">关闭后每次都在最小~最大步数之间随机</p>
         </div>
+        <div class="field">
+          <label class="switch inline">
+            <input type="checkbox" id="increment-only">
+            <span></span>
+          </label>
+          <span class="switch-label">同日步数只增不减</span>
+          <p class="hint">同一天内多次执行时，本次步数一定高于上次记录，避免出现回退</p>
+        </div>
         <div class="row">
           <div class="field">
             <label>失败重试次数</label>

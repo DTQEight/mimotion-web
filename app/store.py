@@ -14,6 +14,7 @@ DEFAULT_SETTINGS = {
     "min_step": 18000,
     "max_step": 25000,
     "scale_by_time": True,
+    "increment_only": True,
     "schedule_enabled": True,
     "hours": [8, 10, 12, 14, 16, 18, 20],
     "random_minute": True,
@@ -31,7 +32,7 @@ DEFAULT_SETTINGS = {
 }
 
 INT_KEYS = {"min_step", "max_step", "minute", "sleep_gap", "retry", "pushplus_max"}
-BOOL_KEYS = {"scale_by_time", "schedule_enabled", "random_minute", "concurrent"}
+BOOL_KEYS = {"scale_by_time", "increment_only", "schedule_enabled", "random_minute", "concurrent"}
 STR_KEYS = {"push_mode", "pushplus_token", "pushplus_hour", "wecom_key", "telegram_token", "telegram_chat_id"}
 
 

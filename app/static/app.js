@@ -123,6 +123,7 @@ function applySettingsToForm() {
   $('#min-step').value = s.min_step;
   $('#max-step').value = s.max_step;
   $('#scale-by-time').checked = !!s.scale_by_time;
+  $('#increment-only').checked = !!s.increment_only;
   $('#retry').value = s.retry;
   $('#sleep-gap').value = s.sleep_gap;
   $('#concurrent').checked = !!s.concurrent;
@@ -476,6 +477,7 @@ $('#btn-save-settings').addEventListener('click', async () => {
     min_step: Number($('#min-step').value),
     max_step: Number($('#max-step').value),
     scale_by_time: $('#scale-by-time').checked,
+    increment_only: $('#increment-only').checked,
     retry: Number($('#retry').value),
     sleep_gap: Number($('#sleep-gap').value),
     concurrent: $('#concurrent').checked,

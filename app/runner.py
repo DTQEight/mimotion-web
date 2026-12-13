@@ -52,6 +52,19 @@ def step_range(settings: dict):
     return max(lo, 1), max(hi, lo)
 
 
+def pick_step(account: dict, lo: int, hi: int, settings: dict):
+    """选取目标步数；开启同日递增时保证大于当天最后一次成功的步数。"""
+    last_at = str(account.get("last_run_at") or "")
+    last_step = account.get("last_step")
+    if settings.get("increment_only", True) and last_step and last_at.startswith(now_bj().strftime("%Y-%m-%d")):
+        base = int(last_step) + 1
+        if base > lo:
+            lo = base
+            hi = max(hi, lo)
+            return random.randint(lo, hi), f"同日已记录 {last_step} 步，本次从 {lo} 起递增"
+    return random.randint(lo, hi), ""
+
+
 class Runner:
     def __init__(self, store):
         self.store = store
@@ -195,9 +208,12 @@ class Runner:
         return {"user": user, "success": ok, "step": step, "msg": message}
 
     def _process_account(self, acc: dict, lo: int, hi: int, log):
-        retry = int(self.store.get_settings().get("retry", 3))
+        settings = self.store.get_settings()
+        retry = int(settings.get("retry", 3))
         stored = self.store.get_account(acc["id"], with_password=True)
-        step = random.randint(lo, hi)
+        step, note = pick_step(stored, lo, hi, settings)
+        if note:
+            log(note)
         last_msg = ""
         for attempt in range(1, retry + 1):
             tokens = self.store.get_tokens(acc["id"])
