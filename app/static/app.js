@@ -1,0 +1,591 @@
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+let state = { settings: {}, accounts: [], status: {}, runs: [] };
+let prevRunning = false;
+let activeTab = 'overview';
+let authed = false;
+
+function esc(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+let toastTimer = null;
+function toast(message, isError = false) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.classList.toggle('error', isError);
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), isError ? 6000 : 3000);
+}
+
+async function api(path, options = {}) {
+  const opts = { ...options, credentials: 'same-origin', headers: {} };
+  if (opts.body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(path, opts);
+  if (res.status === 401) {
+    authed = false;
+    showLogin();
+    throw new Error('未登录');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `请求失败 (${res.status})`);
+  return data;
+}
+
+function showLogin() {
+  $('#login').classList.remove('hidden');
+  $('#login-password').focus();
+}
+
+function hideLogin() {
+  $('#login').classList.add('hidden');
+  $('#login-password').value = '';
+  $('#login-error').textContent = '';
+}
+
+/* ---------------- 登录 ---------------- */
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const password = $('#login-password').value;
+  if (!password) return;
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      $('#login-error').textContent = data.detail || '密码错误';
+      return;
+    }
+    hideLogin();
+    authed = true;
+    await loadState(true);
+  } catch (err) {
+    $('#login-error').textContent = '网络异常，请重试';
+  }
+});
+
+$('#btn-logout').addEventListener('click', async () => {
+  try {
+    await fetch('/api/logout', { method: 'POST' });
+  } catch (_) {}
+  authed = false;
+  showLogin();
+});
+
+/* ---------------- Tab ---------------- */
+function switchTab(name) {
+  activeTab = name;
+  $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
+  $$('.panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
+  if (name === 'logs') loadRuns();
+}
+
+$('#tabs').addEventListener('click', (e) => {
+  const tab = e.target.closest('.tab');
+  if (tab) switchTab(tab.dataset.tab);
+});
+
+document.addEventListener('click', (e) => {
+  const goto = e.target.closest('[data-goto]');
+  if (goto) switchTab(goto.dataset.goto);
+});
+
+/* ---------------- 状态加载 ---------------- */
+async function loadState(applyForms = false) {
+  const data = await api('/api/state');
+  state = data;
+  if (applyForms) {
+    applySettingsToForm();
+    applyHours();
+  }
+  renderStats();
+  renderAccounts();
+  renderStatus(data.status);
+  renderRecentRuns();
+  renderNextRun(data.next_run, data.settings);
+  if (activeTab === 'logs') loadRuns();
+}
+
+function applySettingsToForm() {
+  const s = state.settings;
+  $('#min-step').value = s.min_step;
+  $('#max-step').value = s.max_step;
+  $('#scale-by-time').checked = !!s.scale_by_time;
+  $('#retry').value = s.retry;
+  $('#sleep-gap').value = s.sleep_gap;
+  $('#concurrent').checked = !!s.concurrent;
+
+  $('#schedule-enabled').checked = !!s.schedule_enabled;
+  $('#random-minute').checked = !!s.random_minute;
+  $('#minute').value = s.minute;
+  $('#minute-field').style.display = s.random_minute ? 'none' : '';
+
+  $('#push-mode').value = s.push_mode;
+  $('#pushplus-max').value = s.pushplus_max;
+  $('#pushplus-token').value = s.pushplus_token || '';
+  $('#pushplus-hour').value = s.pushplus_hour || '';
+  $('#wecom-key').value = s.wecom_key || '';
+  $('#telegram-token').value = s.telegram_token || '';
+  $('#telegram-chat').value = s.telegram_chat_id || '';
+  $('#web-password').value = '';
+}
+
+function applyHours() {
+  const hours = state.settings.hours || [];
+  $$('#hours-chips .chip').forEach((chip) => {
+    chip.classList.toggle('active', hours.includes(Number(chip.dataset.hour)));
+  });
+}
+
+function renderNextRun(nextRun, settings) {
+  const enabled = !!(settings && settings.schedule_enabled);
+  const text = enabled ? (nextRun || '未安排') : '定时已关闭';
+  const short = nextRun ? nextRun.slice(5, 16) : '-';
+  $('#stat-next').textContent = enabled && nextRun ? short : '已关闭';
+  $('#stat-next-sub').textContent = enabled ? '按计划自动执行' : '可在“定时”中开启';
+  $('#top-next').textContent = `下次执行：${text}`;
+  $('#next-run-note').textContent = `下次执行：${text}`;
+}
+
+function renderStats() {
+  const accounts = state.accounts || [];
+  const enabled = accounts.filter((a) => a.enabled);
+  $('#stat-accounts').textContent = enabled.length;
+  $('#stat-accounts-sub').textContent = `共 ${accounts.length} 个`;
+
+  const reports = accounts.filter((a) => a.last_run_at).sort((a, b) => (a.last_run_at < b.last_run_at ? 1 : -1));
+  const latest = reports[0];
+  const lastStat = $('#stat-last');
+  lastStat.classList.remove('success', 'error');
+  if (state.runs && state.runs.length) {
+    const run = state.runs[0];
+    lastStat.textContent = run.status === 'success' ? '成功' : run.status === 'skipped' ? '跳过' : '失败';
+    lastStat.classList.add(run.status === 'success' ? 'success' : 'error');
+    $('#stat-last-time').textContent = run.started_at || '';
+  } else {
+    lastStat.textContent = '-';
+    $('#stat-last-time').textContent = '';
+  }
+  if (latest) {
+    $('#stat-step').textContent = latest.last_step ?? '-';
+    $('#stat-step-user').textContent = `${latest.username} · ${latest.last_run_at}`;
+  } else {
+    $('#stat-step').textContent = '-';
+    $('#stat-step-user').textContent = '';
+  }
+}
+
+function renderAccounts() {
+  const tbody = $('#accounts-body');
+  const accounts = state.accounts || [];
+  $('#accounts-empty').classList.toggle('hidden', accounts.length > 0);
+  tbody.innerHTML = accounts
+    .map((a) => {
+      let badge = '<span class="badge">未执行</span>';
+      if (a.last_status === 'success') badge = '<span class="badge success">成功</span>';
+      if (a.last_status === 'failed') badge = `<span class="badge error" title="${esc(a.last_message)}">失败</span>`;
+      return `
+      <tr>
+        <td>
+          <div class="user">${esc(a.username)}</div>
+        </td>
+        <td class="sub">${esc(a.remark || '-')}</td>
+        <td>
+          <label class="switch">
+            <input type="checkbox" data-action="toggle" data-id="${a.id}" ${a.enabled ? 'checked' : ''}>
+            <span></span>
+          </label>
+        </td>
+        <td>${badge}</td>
+        <td>${a.last_step ?? '-'}</td>
+        <td class="sub">${esc(a.last_run_at || '-')}</td>
+        <td class="right">
+          <button class="link-btn" data-action="test" data-id="${a.id}">测试</button>
+          <button class="link-btn" data-action="edit" data-id="${a.id}">编辑</button>
+          <button class="link-btn danger" data-action="delete" data-id="${a.id}">删除</button>
+        </td>
+      </tr>`;
+    })
+    .join('');
+}
+
+function renderStatus(status) {
+  if (!status) return;
+  const running = !!status.running;
+  $('#btn-run').disabled = running;
+  const pill = $('#pill-status');
+  pill.classList.toggle('running', running);
+  pill.querySelector('span').textContent = running ? '执行中' : '空闲';
+
+  const total = status.total || 0;
+  const done = status.done || 0;
+  if (running) {
+    $('#run-progress').classList.remove('hidden');
+    $('#run-progress-bar').style.width = total ? `${Math.round((done / total) * 100)}%` : '8%';
+    $('#run-meta').textContent = `${status.trigger === 'schedule' ? '定时触发' : '手动触发'} · 开始于 ${status.started_at} · ${done}/${total}`;
+  } else {
+    $('#run-progress').classList.add('hidden');
+    $('#run-meta').textContent = status.finished_at
+      ? `${status.summary || '已结束'} · 完成于 ${status.finished_at}`
+      : '空闲';
+  }
+
+  const logEl = $('#run-log');
+  const lines = status.log || [];
+  logEl.textContent = lines.length ? lines.join('\n') : running ? '执行中…' : '等待执行…';
+  logEl.scrollTop = logEl.scrollHeight;
+
+  if (prevRunning && !running) {
+    loadState(false).catch(() => {});
+  }
+  prevRunning = running;
+}
+
+function renderRecentRuns() {
+  const runs = state.runs || [];
+  const box = $('#recent-runs');
+  if (!runs.length) {
+    box.innerHTML = '<p class="muted">暂无记录</p>';
+    return;
+  }
+  box.innerHTML = runs
+    .map(
+      (r) => `
+    <div class="run-item" data-open-run="${r.id}">
+      <div class="left">
+        ${statusBadge(r.status)}
+        <span class="summary">${esc(r.summary || '执行中…')}</span>
+      </div>
+      <span class="time">${esc(r.started_at)}</span>
+    </div>`
+    )
+    .join('');
+}
+
+function statusBadge(status) {
+  if (status === 'success') return '<span class="badge success">成功</span>';
+  if (status === 'failed') return '<span class="badge error">失败</span>';
+  if (status === 'skipped') return '<span class="badge warn">跳过</span>';
+  return '<span class="badge">运行中</span>';
+}
+
+/* ---------------- 立即执行 ---------------- */
+$('#btn-run').addEventListener('click', async () => {
+  try {
+    await api('/api/run', { method: 'POST' });
+    toast('任务已开始');
+    setTimeout(pollStatus, 400);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* ---------------- 账号 ---------------- */
+$('#accounts-body').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const id = Number(btn.dataset.id);
+  const account = state.accounts.find((a) => a.id === id);
+  if (!account) return;
+
+  if (btn.dataset.action === 'edit') {
+    openAccountModal(account);
+  } else if (btn.dataset.action === 'delete') {
+    if (!confirm(`确定删除账号 ${account.username} 吗？`)) return;
+    try {
+      await api(`/api/accounts/${id}`, { method: 'DELETE' });
+      toast('已删除');
+      await loadState(false);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  } else if (btn.dataset.action === 'test') {
+    btn.disabled = true;
+    toast('正在校验账号…');
+    try {
+      const res = await api(`/api/accounts/${id}/test`, { method: 'POST' });
+      toast(res.message, !res.ok);
+      await loadState(false);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+});
+
+$('#accounts-body').addEventListener('change', async (e) => {
+  const input = e.target.closest('[data-action="toggle"]');
+  if (!input) return;
+  try {
+    await api(`/api/accounts/${Number(input.dataset.id)}`, {
+      method: 'PUT',
+      body: { enabled: input.checked },
+    });
+    toast(input.checked ? '已启用' : '已停用');
+    await loadState(false);
+  } catch (err) {
+    toast(err.message, true);
+    input.checked = !input.checked;
+  }
+});
+
+function openAccountModal(account = null) {
+  $('#account-form').reset();
+  $('#acc-id').value = account ? account.id : '';
+  $('#acc-username').value = account ? account.username : '';
+  $('#acc-remark').value = account ? account.remark || '' : '';
+  $('#acc-enabled').checked = account ? !!account.enabled : true;
+  $('#acc-password').value = '';
+  $('#acc-password').required = !account;
+  $('#modal-title').textContent = account ? '编辑账号' : '新增账号';
+  $('#acc-password-hint').textContent = account ? '留空表示不修改密码' : 'Zepp Life 登录密码';
+  $('#account-modal').classList.remove('hidden');
+  $('#acc-username').focus();
+}
+
+$('#btn-add-account').addEventListener('click', () => openAccountModal());
+$('#btn-cancel-account').addEventListener('click', () => $('#account-modal').classList.add('hidden'));
+$('#account-modal').addEventListener('click', (e) => {
+  if (e.target.id === 'account-modal') e.target.classList.add('hidden');
+});
+
+$('#account-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = $('#acc-id').value;
+  const username = $('#acc-username').value.trim();
+  const password = $('#acc-password').value;
+  const remark = $('#acc-remark').value.trim();
+  const enabled = $('#acc-enabled').checked;
+  if (!username) return toast('请填写账号', true);
+  if (!id && !password) return toast('请填写密码', true);
+  try {
+    if (id) {
+      await api(`/api/accounts/${id}`, {
+        method: 'PUT',
+        body: { username, password: password || null, remark, enabled },
+      });
+      toast('账号已更新');
+    } else {
+      await api('/api/accounts', { method: 'POST', body: { username, password, remark, enabled } });
+      toast('账号已添加');
+    }
+    $('#account-modal').classList.add('hidden');
+    await loadState(false);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('#btn-clear-tokens').addEventListener('click', async () => {
+  if (!confirm('清除所有账号的登录缓存？下次执行会重新登录。')) return;
+  try {
+    await api('/api/tokens/clear', { method: 'POST' });
+    toast('登录缓存已清除');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* ---------------- 定时 ---------------- */
+function buildHourChips() {
+  const box = $('#hours-chips');
+  box.innerHTML = Array.from({ length: 24 }, (_, h) => `<button type="button" class="chip" data-hour="${h}">${String(h).padStart(2, '0')}:00</button>`).join('');
+}
+buildHourChips();
+
+$('#hours-chips').addEventListener('click', (e) => {
+  const chip = e.target.closest('.chip');
+  if (chip) chip.classList.toggle('active');
+});
+
+$('#random-minute').addEventListener('change', (e) => {
+  $('#minute-field').style.display = e.target.checked ? 'none' : '';
+});
+
+$('#btn-save-schedule').addEventListener('click', async () => {
+  const hours = $$('#hours-chips .chip.active').map((c) => Number(c.dataset.hour));
+  const body = {
+    schedule_enabled: $('#schedule-enabled').checked,
+    random_minute: $('#random-minute').checked,
+    minute: Number($('#minute').value) || 0,
+    hours,
+  };
+  if (body.schedule_enabled && !hours.length) return toast('请至少选择一个执行小时', true);
+  try {
+    const res = await api('/api/settings', { method: 'PUT', body });
+    toast('定时设置已保存');
+    state.settings = res.settings;
+    state.next_run = res.next_run;
+    applySettingsToForm();
+    applyHours();
+    renderNextRun(res.next_run, res.settings);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* ---------------- 推送 ---------------- */
+$('#btn-save-push').addEventListener('click', async () => {
+  const body = {
+    push_mode: $('#push-mode').value,
+    pushplus_max: Number($('#pushplus-max').value) || 30,
+    pushplus_token: $('#pushplus-token').value.trim(),
+    pushplus_hour: $('#pushplus-hour').value.trim(),
+    wecom_key: $('#wecom-key').value.trim(),
+    telegram_token: $('#telegram-token').value.trim(),
+    telegram_chat_id: $('#telegram-chat').value.trim(),
+  };
+  try {
+    const res = await api('/api/settings', { method: 'PUT', body });
+    state.settings = res.settings;
+    toast('推送设置已保存');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('#btn-test-push').addEventListener('click', async () => {
+  const btn = $('#btn-test-push');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/push/test', { method: 'POST' });
+    toast(res.message || '测试消息已发送');
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ---------------- 执行设置 ---------------- */
+$('#btn-save-settings').addEventListener('click', async () => {
+  const body = {
+    min_step: Number($('#min-step').value),
+    max_step: Number($('#max-step').value),
+    scale_by_time: $('#scale-by-time').checked,
+    retry: Number($('#retry').value),
+    sleep_gap: Number($('#sleep-gap').value),
+    concurrent: $('#concurrent').checked,
+  };
+  if (body.min_step > body.max_step) return toast('最小步数不能大于最大步数', true);
+  try {
+    const res = await api('/api/settings', { method: 'PUT', body });
+    state.settings = res.settings;
+    applySettingsToForm();
+    toast('执行设置已保存');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('#btn-save-password').addEventListener('click', async () => {
+  const password = $('#web-password').value.trim();
+  if (password.length < 4) return toast('访问密码至少 4 位', true);
+  try {
+    await api('/api/settings', { method: 'PUT', body: { web_password: password } });
+    $('#web-password').value = '';
+    toast('访问密码已修改');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('#btn-clear-runs').addEventListener('click', async () => {
+  if (!confirm('清空所有运行记录？')) return;
+  try {
+    await api('/api/runs', { method: 'DELETE' });
+    toast('运行记录已清空');
+    await loadState(false);
+    if (activeTab === 'logs') loadRuns();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* ---------------- 日志 ---------------- */
+async function loadRuns() {
+  try {
+    const res = await api('/api/runs?limit=50');
+    const box = $('#runs-list');
+    if (!res.runs.length) {
+      box.innerHTML = '<p class="muted">暂无运行记录</p>';
+      return;
+    }
+    box.innerHTML = res.runs
+      .map(
+        (r) => `
+      <div class="run-item" data-open-run="${r.id}">
+        <div class="left">
+          ${statusBadge(r.status)}
+          <span class="summary">${esc(r.summary || '执行中…')}</span>
+        </div>
+        <span class="time">${esc(r.started_at)}</span>
+      </div>`
+      )
+      .join('');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+document.addEventListener('click', async (e) => {
+  const item = e.target.closest('[data-open-run]');
+  if (!item) return;
+  const id = item.dataset.openRun;
+  try {
+    const run = await api(`/api/runs/${id}`);
+    if (activeTab !== 'logs') switchTab('logs');
+    $('#log-title').textContent = `#${run.id} · ${run.trigger === 'schedule' ? '定时' : '手动'} · ${run.started_at}`;
+    $('#run-detail').textContent = run.log || '（无日志）';
+    $('#run-detail').scrollTop = 0;
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('#btn-refresh-runs').addEventListener('click', loadRuns);
+
+/* ---------------- 轮询 ---------------- */
+async function pollStatus() {
+  if (!authed) return;
+  try {
+    const res = await api('/api/status?tail=300');
+    state.status = res.status;
+    state.next_run = res.next_run;
+    renderStatus(res.status);
+    renderNextRun(res.next_run, state.settings);
+  } catch (_) {
+    /* 未登录时由 api 处理 */
+  }
+}
+setInterval(pollStatus, 2500);
+
+/* ---------------- 初始化 ---------------- */
+(async function init() {
+  try {
+    const res = await fetch('/api/session', { credentials: 'same-origin' });
+    const data = await res.json();
+    if (!data.authed) {
+      showLogin();
+      return;
+    }
+    hideLogin();
+    authed = true;
+    await loadState(true);
+  } catch (_) {
+    showLogin();
+  }
+})();

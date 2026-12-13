@@ -1,0 +1,80 @@
+# -*- coding: utf-8 -*-
+"""定时调度：每天在指定小时执行，分钟可随机，避免固定时间被风控。"""
+import random
+import threading
+from datetime import datetime, timedelta
+
+import pytz
+from apscheduler.schedulers.background import BackgroundScheduler
+
+TZ = pytz.timezone("Asia/Shanghai")
+
+
+class ScheduleManager:
+    def __init__(self, store, runner):
+        self.store = store
+        self.runner = runner
+        self.scheduler = BackgroundScheduler(timezone=TZ)
+        self.job_id = "daily_step_run"
+        self.next_run = None
+        self._lock = threading.Lock()
+
+    def start(self):
+        self.scheduler.start()
+        self.sync()
+
+    def shutdown(self):
+        try:
+            self.scheduler.shutdown(wait=False)
+        except Exception:
+            pass
+
+    def sync(self):
+        """按最新配置重算下一次执行时间。"""
+        with self._lock:
+            settings = self.store.get_settings()
+            try:
+                self.scheduler.remove_job(self.job_id)
+            except Exception:
+                pass
+            self.next_run = None
+            if not settings.get("schedule_enabled"):
+                return None
+            hours = settings.get("hours") or []
+            if not hours:
+                return None
+            nxt = self._calc_next(hours, settings)
+            if nxt is None:
+                return None
+            self.next_run = nxt
+            self.scheduler.add_job(
+                self._fire,
+                "date",
+                run_date=nxt,
+                id=self.job_id,
+                replace_existing=True,
+                misfire_grace_time=600,
+            )
+            return nxt
+
+    def _calc_next(self, hours, settings):
+        now = datetime.now(TZ)
+        for day_offset in (0, 1):
+            base = now + timedelta(days=day_offset)
+            candidates = []
+            for h in hours:
+                minute = random.randint(0, 59) if settings.get("random_minute") else int(settings.get("minute", 0))
+                cand = base.replace(hour=int(h), minute=minute, second=0, microsecond=0)
+                if cand > now + timedelta(seconds=30):
+                    candidates.append(cand)
+            if candidates:
+                return min(candidates)
+        return None
+
+    def _fire(self):
+        ok, msg = self.runner.start("schedule")
+        print(f"[schedule] {msg}")
+        self.sync()
+
+    def next_run_str(self):
+        return self.next_run.strftime("%Y-%m-%d %H:%M:%S") if self.next_run else ""

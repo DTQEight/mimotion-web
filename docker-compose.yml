@@ -1,0 +1,15 @@
+services:
+  mimotion-web:
+    build: .
+    image: ghcr.io/dtqeight/mimotion-web:latest
+    container_name: mimotion-web
+    restart: unless-stopped
+    ports:
+      - "18090:8080"
+    environment:
+      TZ: Asia/Shanghai
+      DATA_DIR: /data
+      # 首次启动的访问密码，登录后可在页面「设置 → 访问密码」修改
+      APP_PASSWORD: "mimotion"
+    volumes:
+      - ./data:/data

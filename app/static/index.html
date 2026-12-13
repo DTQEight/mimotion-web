@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mimotion · NAS 刷步控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="login" class="login-mask hidden">
+    <form class="login-box" id="login-form">
+      <div class="brand-badge">M</div>
+      <h1>Mimotion</h1>
+      <p class="muted">请输入访问密码</p>
+      <input id="login-password" type="password" autocomplete="current-password" placeholder="访问密码">
+      <p class="form-error" id="login-error"></p>
+      <button class="btn btn-primary btn-block" type="submit">进入控制台</button>
+    </form>
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">M</div>
+        <div>
+          <h1>Mimotion</h1>
+          <p class="muted">NAS 刷步控制台</p>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span class="pill" id="pill-status"><i class="dot"></i><span>空闲</span></span>
+        <span class="muted" id="top-next">下次执行：-</span>
+        <button class="btn btn-ghost btn-sm" id="btn-logout">退出</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="overview">总览</button>
+      <button class="tab" data-tab="accounts">账号</button>
+      <button class="tab" data-tab="schedule">定时</button>
+      <button class="tab" data-tab="push">推送</button>
+      <button class="tab" data-tab="settings">设置</button>
+      <button class="tab" data-tab="logs">日志</button>
+    </nav>
+
+    <section class="panel active" id="tab-overview">
+      <div class="grid stats">
+        <div class="card stat">
+          <span class="stat-label">启用账号</span>
+          <strong id="stat-accounts">-</strong>
+          <span class="muted" id="stat-accounts-sub">共 0 个</span>
+        </div>
+        <div class="card stat">
+          <span class="stat-label">上次执行</span>
+          <strong id="stat-last">-</strong>
+          <span class="muted" id="stat-last-time"></span>
+        </div>
+        <div class="card stat">
+          <span class="stat-label">最近步数</span>
+          <strong id="stat-step">-</strong>
+          <span class="muted" id="stat-step-user"></span>
+        </div>
+        <div class="card stat">
+          <span class="stat-label">下次执行</span>
+          <strong id="stat-next">-</strong>
+          <span class="muted" id="stat-next-sub">按计划自动执行</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>运行状态</h2>
+            <p class="muted" id="run-meta">空闲</p>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btn-run">立即执行</button>
+          </div>
+        </div>
+        <div class="progress hidden" id="run-progress"><div id="run-progress-bar"></div></div>
+        <pre class="log" id="run-log">等待执行…</pre>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>最近记录</h2>
+          <button class="btn btn-ghost btn-sm" data-goto="logs">查看全部</button>
+        </div>
+        <div id="recent-runs" class="run-list"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-accounts">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>小米运动账号</h2>
+            <p class="muted">支持 Zepp Life 邮箱或手机号账号，可添加多个</p>
+          </div>
+          <div class="actions">
+            <button class="btn btn-ghost btn-sm" id="btn-clear-tokens">清除全部登录缓存</button>
+            <button class="btn btn-primary" id="btn-add-account">新增账号</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>账号</th>
+                <th>备注</th>
+                <th>启用</th>
+                <th>上次结果</th>
+                <th>上次步数</th>
+                <th>上次执行</th>
+                <th class="right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="accounts-body"></tbody>
+          </table>
+        </div>
+        <p class="empty hidden" id="accounts-empty">还没有账号，点击右上角“新增账号”。</p>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-schedule">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>定时执行</h2>
+            <p class="muted">每天在选定整点执行一次，分钟可随机打散</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="schedule-enabled">
+            <span></span>
+          </label>
+        </div>
+        <div class="field">
+          <label>执行小时（北京时间）</label>
+          <div class="chips" id="hours-chips"></div>
+          <p class="hint">建议 2~4 次/天，次数越多越容易被 Zepp 限流或触发风控</p>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>随机分钟</label>
+            <label class="switch inline">
+              <input type="checkbox" id="random-minute">
+              <span></span>
+            </label>
+            <p class="hint">开启后每次执行前随机 0~59 分</p>
+          </div>
+          <div class="field" id="minute-field">
+            <label>固定分钟</label>
+            <input type="number" id="minute" min="0" max="59" value="0">
+          </div>
+        </div>
+        <div class="notice" id="next-run-note">下次执行：-</div>
+        <div class="form-actions">
+          <button class="btn btn-primary" id="btn-save-schedule">保存定时设置</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-push">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>消息推送</h2>
+            <p class="muted">执行完成后推送结果，可同时启用多个渠道</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btn-test-push">发送测试消息</button>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>推送模式</label>
+            <select id="push-mode">
+              <option value="always">每次都推送</option>
+              <option value="failure">仅在失败时推送</option>
+              <option value="off">关闭推送</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>单条消息展示账号上限</label>
+            <input type="number" id="pushplus-max" min="1" max="200" value="30">
+          </div>
+        </div>
+        <div class="field">
+          <label>PushPlus Token</label>
+          <input type="password" id="pushplus-token" placeholder="留空则不使用 pushplus">
+        </div>
+        <div class="field">
+          <label>PushPlus 限定整点（可空）</label>
+          <input type="number" id="pushplus-hour" min="0" max="23" placeholder="例如 21，只在该整点推送">
+        </div>
+        <div class="field">
+          <label>企业微信机器人 Key</label>
+          <input type="password" id="wecom-key" placeholder="qyapi.weixin.qq.com webhook 后面 key= 的值">
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>Telegram Bot Token</label>
+            <input type="password" id="telegram-token" placeholder="123456:ABC...">
+          </div>
+          <div class="field">
+            <label>Telegram Chat ID</label>
+            <input type="text" id="telegram-chat" placeholder="-1001234567890">
+          </div>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" id="btn-save-push">保存推送设置</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-settings">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>步数与执行</h2>
+            <p class="muted">步数范围按当前时间线性放大，22 点达到最大值</p>
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>最小步数</label>
+            <input type="number" id="min-step" min="0" max="100000" step="100" value="18000">
+          </div>
+          <div class="field">
+            <label>最大步数</label>
+            <input type="number" id="max-step" min="0" max="100000" step="100" value="25000">
+          </div>
+        </div>
+        <div class="field">
+          <label class="switch inline">
+            <input type="checkbox" id="scale-by-time">
+            <span></span>
+          </label>
+          <span class="switch-label">按执行时间线性缩放步数范围</span>
+          <p class="hint">关闭后每次都在最小~最大步数之间随机</p>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label>失败重试次数</label>
+            <input type="number" id="retry" min="1" max="10" value="3">
+          </div>
+          <div class="field">
+            <label>多账号执行间隔（秒）</label>
+            <input type="number" id="sleep-gap" min="0" max="600" value="5">
+          </div>
+        </div>
+        <div class="field">
+          <label class="switch inline">
+            <input type="checkbox" id="concurrent">
+            <span></span>
+          </label>
+          <span class="switch-label">并发执行（账号较多时启用，忽略执行间隔）</span>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" id="btn-save-settings">保存执行设置</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>访问密码</h2>
+            <p class="muted">修改后当前会话会自动保持登录</p>
+          </div>
+        </div>
+        <div class="field">
+          <label>新访问密码</label>
+          <input type="password" id="web-password" placeholder="留空则不修改" autocomplete="new-password">
+        </div>
+        <div class="form-actions">
+          <button class="btn" id="btn-save-password">修改密码</button>
+        </div>
+      </div>
+
+      <div class="card danger-zone">
+        <div class="card-head">
+          <div>
+            <h2>危险操作</h2>
+            <p class="muted">操作不可撤销，请谨慎执行</p>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-danger" id="btn-clear-runs">清空运行记录</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-logs">
+      <div class="card">
+        <div class="card-head">
+          <h2>运行记录</h2>
+          <div class="actions">
+            <button class="btn btn-ghost btn-sm" id="btn-refresh-runs">刷新</button>
+          </div>
+        </div>
+        <div class="run-list" id="runs-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>执行日志</h2>
+          <span class="muted" id="log-title">未选择记录</span>
+        </div>
+        <pre class="log" id="run-detail">在上方选择一条记录查看日志。</pre>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-mask hidden" id="account-modal">
+    <form class="modal" id="account-form">
+      <h2 id="modal-title">新增账号</h2>
+      <input type="hidden" id="acc-id">
+      <div class="field">
+        <label>账号（邮箱或手机号）</label>
+        <input type="text" id="acc-username" autocomplete="off" placeholder="xxx@qq.com 或 13800138000" required>
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input type="password" id="acc-password" autocomplete="new-password" placeholder="Zepp Life 登录密码">
+        <p class="hint" id="acc-password-hint">编辑时留空表示不修改</p>
+      </div>
+      <div class="field">
+        <label>备注（可选）</label>
+        <input type="text" id="acc-remark" placeholder="例如：主账号">
+      </div>
+      <div class="field">
+        <label class="switch inline">
+          <input type="checkbox" id="acc-enabled" checked>
+          <span></span>
+        </label>
+        <span class="switch-label">启用该账号</span>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-ghost" type="button" id="btn-cancel-account">取消</button>
+        <button class="btn btn-primary" type="submit">保存</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
