@@ -197,6 +197,20 @@ class Store:
             row = self.conn.execute("SELECT value FROM settings WHERE key='web_password_hash'").fetchone()
         return row["value"] if row else ""
 
+    def get_last_slot(self) -> str:
+        with self.lock:
+            row = self.conn.execute("SELECT value FROM settings WHERE key='last_slot'").fetchone()
+        return row["value"] if row else ""
+
+    def set_last_slot(self, slot: str):
+        with self.lock:
+            self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES('last_slot', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (slot,),
+            )
+            self.conn.commit()
+
     # ---------- 账号 ----------
     def list_accounts(self) -> list:
         with self.lock:
