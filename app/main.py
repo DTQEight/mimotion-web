@@ -78,7 +78,10 @@ async def force_https(request: Request, call_next):
             scheme = ""
         if scheme == "http":
             return RedirectResponse(str(request.url.replace(scheme="https")), status_code=308)
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 api = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
