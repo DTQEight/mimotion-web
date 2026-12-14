@@ -616,6 +616,8 @@ const TREND_H = 300;
 const TREND_PAD = { l: 58, r: 20, t: 20, b: 36 };
 let trendData = null;
 let trendLayout = null;
+let trendScope = 'day';
+let trendDayLabel = '';
 const trendHidden = new Set();
 
 function maskName(name) {
@@ -651,9 +653,31 @@ function smoothPath(points) {
 }
 
 async function loadTrend() {
-  const days = Number($('#trend-days').value) || 14;
   try {
-    trendData = await api(`/api/stats?days=${days}`);
+    if (trendScope === 'today') {
+      const data = await api('/api/stats/today');
+      trendDayLabel = data.day || '';
+      const raw = data.series || [];
+      let longest = null;
+      raw.forEach((s) => {
+        if (!longest || (s.points || []).length > (longest.points || []).length) longest = s;
+      });
+      const times = ((longest && longest.points) || []).map((p) => p.time);
+      trendData = {
+        days: times,
+        series: raw.map((s) => ({
+          account_id: s.account_id,
+          username: s.username,
+          values: times.map((_, i) => {
+            const point = (s.points || [])[i];
+            return point ? point.step : null;
+          }),
+        })),
+      };
+    } else {
+      trendDayLabel = '';
+      trendData = await api(`/api/stats?days=${Number($('#trend-days').value) || 14}`);
+    }
     renderTrend();
   } catch (err) {
     toast(err.message, true);
@@ -661,6 +685,10 @@ async function loadTrend() {
 }
 
 async function showTrend() {
+  if (trendScope === 'today') {
+    await loadTrend();
+    return;
+  }
   const days = Number($('#trend-days').value) || 14;
   if (trendData && (trendData.days || []).length === days) {
     renderTrend();
@@ -726,12 +754,17 @@ function renderTrend() {
   if (!hasData) {
     svg.innerHTML = '';
     trendLayout = null;
-    emptyTip.textContent = isHiddenAll ? '所有账号已隐藏，点击图例可重新显示。' : '暂无数据，成功执行后即可查看趋势。';
+    emptyTip.textContent = isHiddenAll
+      ? '所有账号已隐藏，点击图例可重新显示。'
+      : trendScope === 'today'
+        ? '今天还没有执行记录，执行一次后即可查看。'
+        : '暂无数据，成功执行后即可查看趋势。';
     return;
   }
   emptyTip.textContent = '暂无数据，成功执行后即可查看趋势。';
 
   const yMax = Math.max(2000, Math.ceil((maxVal * 1.12) / 1000) * 1000);
+  const labelOf = (v) => (trendScope === 'today' ? String(v) : String(v).slice(5));
   const yFor = (v) => TREND_PAD.t + plotH - (Number(v) / yMax) * plotH;
   const xFor = (i) => TREND_PAD.l + i * stepX;
 
@@ -759,7 +792,7 @@ function renderTrend() {
     labelIdx.push(lastIdx);
   }
   labelIdx.forEach((i) => {
-    out += `<text class="chart-axis" x="${xFor(i).toFixed(1)}" y="${TREND_H - 10}" text-anchor="middle">${esc(String(days[i]).slice(5))}</text>`;
+    out += `<text class="chart-axis" x="${xFor(i).toFixed(1)}" y="${TREND_H - 10}" text-anchor="middle">${esc(labelOf(days[i]))}</text>`;
   });
 
   visible.forEach((s) => {
@@ -846,7 +879,9 @@ function onTrendMove(e) {
     .join('');
 
   const tip = $('#trend-tooltip');
-  tip.innerHTML = `<div class="tt-date">${esc(trendLayout.days[idx])}</div>${
+  const shownDay =
+    trendScope === 'today' ? `${trendDayLabel} ${trendLayout.days[idx]}` : trendLayout.days[idx];
+  tip.innerHTML = `<div class="tt-date">${esc(shownDay)}</div>${
     rows || '<div class="tt-empty">当天无记录</div>'
   }`;
   tip.classList.remove('hidden');
@@ -864,6 +899,21 @@ function onTrendMove(e) {
 
 $('#trend-chart').addEventListener('mousemove', onTrendMove);
 $('#trend-chart').addEventListener('mouseleave', hideTrendTooltip);
+
+$('#trend-scope').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-scope]');
+  if (!btn || btn.dataset.scope === trendScope) return;
+  trendScope = btn.dataset.scope;
+  $$('#trend-scope .seg-btn').forEach((item) =>
+    item.classList.toggle('on', item.dataset.scope === trendScope)
+  );
+  $('#trend-days').classList.toggle('hidden', trendScope === 'today');
+  $('#trend-subtitle').textContent =
+    trendScope === 'today' ? '今天每次执行成功写入的步数' : '每天最后一次成功写入的步数';
+  trendHidden.clear();
+  trendData = null;
+  loadTrend();
+});
 
 $('#trend-legend').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-trend-id]');

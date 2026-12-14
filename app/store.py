@@ -430,6 +430,35 @@ class Store:
             )
         return {"days": day_list, "series": series}
 
+    def intraday_series(self) -> dict:
+        today = datetime.now(TZ).strftime("%Y-%m-%d")
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT account_id, created_at, step FROM step_history WHERE day=? ORDER BY account_id, created_at",
+                (today,),
+            ).fetchall()
+            names = {
+                r["id"]: r["username"]
+                for r in self.conn.execute("SELECT id, username FROM accounts").fetchall()
+            }
+        bucket = {}
+        for r in rows:
+            moment = str(r["created_at"] or "")[11:16]
+            if not moment:
+                continue
+            bucket.setdefault(int(r["account_id"]), []).append({"time": moment, "step": int(r["step"])})
+        return {
+            "day": today,
+            "series": [
+                {
+                    "account_id": account_id,
+                    "username": names.get(account_id, f"账号{account_id}"),
+                    "points": bucket[account_id],
+                }
+                for account_id in sorted(bucket)
+            ],
+        }
+
     # ---------- token ----------
     def get_tokens(self, account_id: int) -> dict:
         with self.lock:

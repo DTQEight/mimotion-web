@@ -264,6 +264,11 @@ def get_stats(days: int = 14):
     return store.history_series(max(1, min(days, 90)))
 
 
+@api.get("/stats/today")
+def get_stats_today():
+    return store.intraday_series()
+
+
 @api.get("/runs/{run_id}")
 def get_run(run_id: int):
     run = store.get_run(run_id)

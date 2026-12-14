@@ -477,6 +477,30 @@ input:focus, select:focus { border-color: rgba(45, 212, 191, 0.55); box-shadow: 
 .trend-tooltip .tt-row b { margin-left: auto; font-weight: 600; }
 .trend-tooltip .tt-empty { color: var(--muted); margin-top: 3px; }
 
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(148, 163, 184, 0.08);
+}
+.seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-family: inherit;
+  padding: 4px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: 0.16s ease;
+}
+.seg-btn:hover { color: var(--text); }
+.seg-btn.on {
+  background: rgba(45, 212, 191, 0.18);
+  color: #8ff3e6;
+}
+
 .trend-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .trend-legend:empty { display: none; }
 .trend-legend-item {

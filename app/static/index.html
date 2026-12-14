@@ -219,9 +219,13 @@
         <div class="card-head">
           <div>
             <h2>步数趋势</h2>
-            <p class="muted">每天最后一次成功写入的步数</p>
+            <p class="muted" id="trend-subtitle">每天最后一次成功写入的步数</p>
           </div>
           <div class="actions">
+            <div class="seg" id="trend-scope">
+              <button type="button" class="seg-btn on" data-scope="day">按天</button>
+              <button type="button" class="seg-btn" data-scope="today">今日</button>
+            </div>
             <select id="trend-days">
               <option value="7">近 7 天</option>
               <option value="14" selected>近 14 天</option>
