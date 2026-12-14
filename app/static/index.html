@@ -41,6 +41,7 @@
       <button class="tab" data-tab="accounts">账号</button>
       <button class="tab" data-tab="schedule">定时</button>
       <button class="tab" data-tab="push">推送</button>
+      <button class="tab" data-tab="trend">趋势</button>
       <button class="tab" data-tab="settings">设置</button>
       <button class="tab" data-tab="logs">日志</button>
     </nav>
@@ -213,6 +214,30 @@
       </div>
     </section>
 
+    <section class="panel" id="tab-trend">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>步数趋势</h2>
+            <p class="muted">每天最后一次成功写入的步数</p>
+          </div>
+          <div class="actions">
+            <select id="trend-days">
+              <option value="7">近 7 天</option>
+              <option value="14" selected>近 14 天</option>
+              <option value="30">近 30 天</option>
+            </select>
+            <button class="btn btn-ghost btn-sm" id="btn-refresh-trend">刷新</button>
+          </div>
+        </div>
+        <div id="trend-legend" class="trend-legend"></div>
+        <div class="chart-wrap">
+          <svg id="trend-chart" viewBox="0 0 760 300" preserveAspectRatio="none"></svg>
+        </div>
+        <p class="muted hidden" id="trend-empty">暂无数据，成功执行后即可查看趋势。</p>
+      </div>
+    </section>
+
     <section class="panel" id="tab-settings">
       <div class="card">
         <div class="card-head">
@@ -335,6 +360,21 @@
         <label>备注（可选）</label>
         <input type="text" id="acc-remark" placeholder="例如：主账号">
       </div>
+      <div class="field">
+        <label>自定义执行小时（可选）</label>
+        <input type="text" id="acc-hours" autocomplete="off" placeholder="如 8,12,20；留空使用全局">
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>自定义最小步数</label>
+          <input type="number" id="acc-min-step" min="0" max="100000" step="100" placeholder="留空使用全局">
+        </div>
+        <div class="field">
+          <label>自定义最大步数</label>
+          <input type="number" id="acc-max-step" min="0" max="100000" step="100" placeholder="留空使用全局">
+        </div>
+      </div>
+      <p class="hint modal-hint">自定义小时后该账号只在设定的小时执行，步数留空则使用全局设置</p>
       <div class="field">
         <label class="switch inline">
           <input type="checkbox" id="acc-enabled" checked>

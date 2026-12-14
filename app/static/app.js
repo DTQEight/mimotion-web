@@ -90,6 +90,7 @@ function switchTab(name) {
   $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
   if (name === 'logs') loadRuns();
+  if (name === 'trend') showTrend();
 }
 
 $('#tabs').addEventListener('click', (e) => {
@@ -188,6 +189,23 @@ function renderStats() {
   }
 }
 
+function customInfoText(account) {
+  const parts = [];
+  const hours = String(account.custom_hours || '').trim();
+  if (hours) {
+    const list = hours
+      .split(',')
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .map((h) => h.padStart(2, '0'));
+    if (list.length) parts.push(`自定义 ${list.join(',')}`);
+  }
+  const lo = Number(account.custom_min_step) || 0;
+  const hi = Number(account.custom_max_step) || 0;
+  if (lo || hi) parts.push(`${lo || '-'}~${hi || '-'}`);
+  return parts.join(' · ');
+}
+
 function renderAccounts() {
   const tbody = $('#accounts-body');
   const accounts = state.accounts || [];
@@ -197,10 +215,12 @@ function renderAccounts() {
       let badge = '<span class="badge">未执行</span>';
       if (a.last_status === 'success') badge = '<span class="badge success">成功</span>';
       if (a.last_status === 'failed') badge = `<span class="badge error" title="${esc(a.last_message)}">失败</span>`;
+      const custom = customInfoText(a);
       return `
       <tr>
         <td>
           <div class="user">${esc(a.username)}</div>
+          ${custom ? `<div class="sub">${esc(custom)}</div>` : ''}
         </td>
         <td class="sub">${esc(a.remark || '-')}</td>
         <td>
@@ -249,6 +269,7 @@ function renderStatus(status) {
   logEl.scrollTop = logEl.scrollHeight;
 
   if (prevRunning && !running) {
+    trendData = null;
     loadState(false).catch(() => {});
   }
   prevRunning = running;
@@ -348,6 +369,9 @@ function openAccountModal(account = null) {
   $('#acc-id').value = account ? account.id : '';
   $('#acc-username').value = account ? account.username : '';
   $('#acc-remark').value = account ? account.remark || '' : '';
+  $('#acc-hours').value = account ? account.custom_hours || '' : '';
+  $('#acc-min-step').value = account && Number(account.custom_min_step) ? Number(account.custom_min_step) : '';
+  $('#acc-max-step').value = account && Number(account.custom_max_step) ? Number(account.custom_max_step) : '';
   $('#acc-enabled').checked = account ? !!account.enabled : true;
   $('#acc-password').value = '';
   $('#acc-password').required = !account;
@@ -370,17 +394,42 @@ $('#account-form').addEventListener('submit', async (e) => {
   const password = $('#acc-password').value;
   const remark = $('#acc-remark').value.trim();
   const enabled = $('#acc-enabled').checked;
+  const customHours = $('#acc-hours').value.trim();
+  const customMinStep = Number($('#acc-min-step').value) || 0;
+  const customMaxStep = Number($('#acc-max-step').value) || 0;
   if (!username) return toast('请填写账号', true);
   if (!id && !password) return toast('请填写密码', true);
+  if (customMinStep && customMaxStep && customMinStep > customMaxStep) {
+    return toast('自定义最小步数不能大于最大步数', true);
+  }
   try {
     if (id) {
       await api(`/api/accounts/${id}`, {
         method: 'PUT',
-        body: { username, password: password || null, remark, enabled },
+        body: {
+          username,
+          password: password || null,
+          remark,
+          enabled,
+          custom_hours: customHours,
+          custom_min_step: customMinStep,
+          custom_max_step: customMaxStep,
+        },
       });
       toast('账号已更新');
     } else {
-      await api('/api/accounts', { method: 'POST', body: { username, password, remark, enabled } });
+      await api('/api/accounts', {
+        method: 'POST',
+        body: {
+          username,
+          password,
+          remark,
+          enabled,
+          custom_hours: customHours,
+          custom_min_step: customMinStep,
+          custom_max_step: customMaxStep,
+        },
+      });
       toast('账号已添加');
     }
     $('#account-modal').classList.add('hidden');
@@ -559,6 +608,157 @@ document.addEventListener('click', async (e) => {
 });
 
 $('#btn-refresh-runs').addEventListener('click', loadRuns);
+
+/* ---------------- 趋势 ---------------- */
+const TREND_COLORS = ['#2dd4bf', '#60a5fa', '#fbbf24', '#f472b6', '#a78bfa', '#34d399', '#fb923c', '#38bdf8'];
+let trendData = null;
+const trendHidden = new Set();
+
+function maskName(name) {
+  const text = String(name ?? '');
+  if (text.length > 8) return `${text.slice(0, 3)}****${text.slice(-4)}`;
+  return text;
+}
+
+async function loadTrend() {
+  const days = Number($('#trend-days').value) || 14;
+  try {
+    trendData = await api(`/api/stats?days=${days}`);
+    renderTrend();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function showTrend() {
+  const days = Number($('#trend-days').value) || 14;
+  if (trendData && (trendData.days || []).length === days) {
+    renderTrend();
+    return;
+  }
+  await loadTrend();
+}
+
+function renderTrend() {
+  const svg = $('#trend-chart');
+  const legend = $('#trend-legend');
+  const emptyTip = $('#trend-empty');
+  if (!trendData || !svg) return;
+
+  const days = trendData.days || [];
+  const daysCount = days.length;
+  const W = 760;
+  const H = 300;
+  const padL = 58;
+  const padR = 18;
+  const padT = 16;
+  const padB = 32;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const stepX = daysCount > 1 ? plotW / (daysCount - 1) : 0;
+
+  const series = (trendData.series || []).map((item, i) => ({
+    id: Number(item.account_id),
+    name: maskName(item.username),
+    color: TREND_COLORS[i % TREND_COLORS.length],
+    values: item.values || [],
+  }));
+
+  legend.innerHTML = series
+    .map(
+      (s) => `<button type="button" class="trend-legend-item${trendHidden.has(s.id) ? ' off' : ''}" data-trend-id="${s.id}">
+        <i style="background:${s.color}"></i>${esc(s.name)}</button>`
+    )
+    .join('');
+
+  const visible = series.filter((s) => !trendHidden.has(s.id));
+  let maxVal = 0;
+  visible.forEach((s) => {
+    s.values.forEach((v) => {
+      const num = Number(v);
+      if (v !== null && v !== undefined && Number.isFinite(num) && num > maxVal) maxVal = num;
+    });
+  });
+  const hasData = maxVal > 0;
+  const isHiddenAll = series.length > 0 && visible.length === 0;
+
+  if (svg.parentElement) svg.parentElement.classList.toggle('hidden', !hasData);
+  emptyTip.classList.toggle('hidden', hasData);
+  if (!hasData) {
+    svg.innerHTML = '';
+    emptyTip.textContent = isHiddenAll ? '所有账号已隐藏，点击图例可重新显示。' : '暂无数据，成功执行后即可查看趋势。';
+    return;
+  }
+  emptyTip.textContent = '暂无数据，成功执行后即可查看趋势。';
+
+  const yMax = Math.max(1000, Math.ceil(maxVal / 1000) * 1000);
+  const yFor = (v) => padT + plotH - (Number(v) / yMax) * plotH;
+  const xFor = (i) => padL + i * stepX;
+
+  let out = '';
+  for (let i = 0; i <= 4; i += 1) {
+    const y = padT + (plotH * i) / 4;
+    const val = Math.round(yMax * (1 - i / 4));
+    out += `<line class="chart-grid" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"></line>`;
+    out += `<text class="chart-axis" x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end">${val}</text>`;
+  }
+
+  const labelStep = Math.max(1, Math.ceil(daysCount / 7));
+  days.forEach((day, i) => {
+    if (i % labelStep !== 0) return;
+    out += `<text class="chart-axis" x="${xFor(i).toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(String(day).slice(5))}</text>`;
+  });
+
+  visible.forEach((s) => {
+    const points = s.values.map((v, i) => {
+      if (v === null || v === undefined) return null;
+      const num = Number(v);
+      if (!Number.isFinite(num)) return null;
+      return { x: xFor(i), y: yFor(num) };
+    });
+    let d = '';
+    let pen = false;
+    points.forEach((p) => {
+      if (!p) {
+        pen = false;
+        return;
+      }
+      d += `${pen ? ' L ' : ' M '}${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+      pen = true;
+    });
+    if (d) {
+      out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>`;
+    }
+    points.forEach((p, i) => {
+      if (!p) return;
+      out += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="${s.color}">
+        <title>${esc(String(days[i]).slice(5))} ${s.values[i]} 步</title></circle>`;
+    });
+  });
+
+  svg.innerHTML = out;
+}
+
+$('#trend-legend').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-trend-id]');
+  if (!btn) return;
+  const id = Number(btn.dataset.trendId);
+  if (trendHidden.has(id)) trendHidden.delete(id);
+  else trendHidden.add(id);
+  renderTrend();
+});
+
+$('#trend-days').addEventListener('change', () => {
+  trendHidden.clear();
+  trendData = null;
+  loadTrend();
+});
+
+$('#btn-refresh-trend').addEventListener('click', () => {
+  trendData = null;
+  loadTrend();
+});
+
 
 /* ---------------- 轮询 ---------------- */
 async function pollStatus() {

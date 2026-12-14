@@ -39,17 +39,39 @@ def desensitize(user: str) -> str:
     return f"{user[:3]}****{user[-4:]}"
 
 
-def step_range(settings: dict):
-    """按当前时间线性放大步数范围（22 点达到最大值）。"""
+def step_range(settings: dict, min_step=None, max_step=None):
+    """按当前时间线性放大步数范围（22 点达到最大值）。
+
+    min_step / max_step 为空或 0 时使用全局设置；两者保证 max >= min。
+    时间系数最小按 1 分钟计算，避免 00:00 时系数为 0 而回退成完整区间。
+    """
+    base_lo = int(min_step or 0) or int(settings.get("min_step") or 0)
+    base_hi = int(max_step or 0) or int(settings.get("max_step") or 0)
+    if base_hi < base_lo:
+        base_hi = base_lo
     if not settings.get("scale_by_time", True):
-        return settings["min_step"], settings["max_step"]
+        return base_lo, base_hi
     now = now_bj()
-    rate = min((now.hour * 60 + now.minute) / (22 * 60), 1.0)
-    lo = int(rate * settings["min_step"])
-    hi = int(rate * settings["max_step"])
+    rate = min(max(now.hour * 60 + now.minute, 1) / (22 * 60), 1.0)
+    lo = int(rate * base_lo)
+    hi = int(rate * base_hi)
     if hi <= 0:
-        return settings["min_step"], settings["max_step"]
+        return 0, 0
     return max(lo, 1), max(hi, lo)
+
+
+def account_hours(account: dict, settings: dict) -> set:
+    """账号自定义小时优先，未配置时用全局小时。"""
+    raw = str(account.get("custom_hours") or "").strip()
+    if raw:
+        parsed = set()
+        for item in raw.replace("，", ",").split(","):
+            item = item.strip()
+            if item.isdigit() and 0 <= int(item) <= 23:
+                parsed.add(int(item))
+        if parsed:
+            return parsed
+    return set(settings.get("hours") or [])
 
 
 def pick_step(account: dict, lo: int, hi: int, settings: dict):
@@ -146,11 +168,17 @@ class Runner:
         results = []
         summary = ""
         try:
-            lo, hi = step_range(settings)
             log(f"===== 开始执行（{trigger}）=====")
-            log(f"账号数量：{len(accounts)}，步数范围：{lo}~{hi}，重试次数：{settings['retry']}")
+            if trigger == "schedule":
+                hour = now_bj().hour
+                accounts = [a for a in accounts if hour in account_hours(a, settings)]
+                log(f"当前小时：{hour:02d}:00，参与账号数量：{len(accounts)}")
+            log(f"账号数量：{len(accounts)}，重试次数：{settings['retry']}")
             if not accounts:
-                summary = "没有启用中的账号，跳过执行"
+                if trigger == "schedule":
+                    summary = "当前小时没有需要执行的账号，跳过执行"
+                else:
+                    summary = "没有启用中的账号，跳过执行"
                 log(summary)
             else:
                 with self._lock:
@@ -159,13 +187,13 @@ class Runner:
                     log("已启用并发执行")
                     with ThreadPoolExecutor(max_workers=min(4, len(accounts))) as pool:
                         futures = [
-                            pool.submit(self._run_one, idx, len(accounts), acc, lo, hi, log)
+                            pool.submit(self._run_one, idx, len(accounts), acc, settings, log)
                             for idx, acc in enumerate(accounts, start=1)
                         ]
                         results = [f.result() for f in futures]
                 else:
                     for idx, acc in enumerate(accounts, start=1):
-                        results.append(self._run_one(idx, len(accounts), acc, lo, hi, log))
+                        results.append(self._run_one(idx, len(accounts), acc, settings, log))
                         if idx < len(accounts) and settings.get("sleep_gap"):
                             time.sleep(float(settings["sleep_gap"]))
                 ok_count = sum(1 for r in results if r["success"])
@@ -178,10 +206,11 @@ class Runner:
             summary = "执行过程发生异常"
             log(f"执行异常：{traceback.format_exc()}")
         finally:
-            status = "success" if summary and "失败：0" in summary else "failed"
-            if summary == "没有启用中的账号，跳过执行":
+            if summary.startswith("没有") or summary.startswith("当前小时"):
                 status = "skipped"
-            if summary == "执行过程发生异常":
+            elif "失败：0" in summary:
+                status = "success"
+            else:
                 status = "failed"
             self.store.finish_run(run_id, status, summary, "\n".join(full))
             with self._lock:
@@ -190,16 +219,19 @@ class Runner:
                     done=self._state["total"], success=sum(1 for r in results if r["success"]),
                 )
 
-    def _run_one(self, idx: int, total: int, acc: dict, lo: int, hi: int, log) -> dict:
+    def _run_one(self, idx: int, total: int, acc: dict, settings: dict, log) -> dict:
         user = acc["username"]
         prefix = f"[{idx}/{total}] 账号 {desensitize(user)}"
-        log(f"{prefix} 开始")
+        lo, hi = step_range(settings, acc.get("custom_min_step"), acc.get("custom_max_step"))
+        log(f"{prefix} 开始，本次步数范围：{lo}~{hi}")
         try:
             ok, step, message = self._process_account(acc, lo, hi, lambda m: log(f"{prefix} {m}"))
         except Exception as e:
             ok, step, message = False, None, f"{type(e).__name__}: {e}"
             log(f"{prefix} 执行异常：{message}")
         self.store.update_account_result(acc["id"], ok, step, message)
+        if ok and step:
+            self.store.add_history(acc["id"], step)
         with self._lock:
             self._state["done"] += 1
             if ok:

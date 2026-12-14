@@ -71,6 +71,9 @@ class AccountIn(BaseModel):
     password: str = ""
     remark: str = ""
     enabled: bool = True
+    custom_hours: str = ""
+    custom_min_step: int = 0
+    custom_max_step: int = 0
 
 
 class AccountUpdate(BaseModel):
@@ -78,6 +81,9 @@ class AccountUpdate(BaseModel):
     password: Optional[str] = None
     remark: Optional[str] = None
     enabled: Optional[bool] = None
+    custom_hours: Optional[str] = None
+    custom_min_step: Optional[int] = None
+    custom_max_step: Optional[int] = None
 
 
 # ---------- 无需登录 ----------
@@ -156,7 +162,16 @@ def create_account(payload: AccountIn):
         raise HTTPException(status_code=400, detail="账号不能为空")
     if not payload.password:
         raise HTTPException(status_code=400, detail="密码不能为空")
-    account_id = store.add_account(payload.username, payload.password, payload.remark, payload.enabled)
+    account_id = store.add_account(
+        payload.username,
+        payload.password,
+        payload.remark,
+        payload.enabled,
+        custom_hours=payload.custom_hours,
+        custom_min_step=payload.custom_min_step,
+        custom_max_step=payload.custom_max_step,
+    )
+    schedule.sync()
     return {"id": account_id}
 
 
@@ -172,7 +187,11 @@ def update_account(account_id: int, payload: AccountUpdate):
         password=payload.password,
         remark=payload.remark,
         enabled=payload.enabled,
+        custom_hours=payload.custom_hours,
+        custom_min_step=payload.custom_min_step,
+        custom_max_step=payload.custom_max_step,
     )
+    schedule.sync()
     return {"ok": True}
 
 
@@ -181,6 +200,7 @@ def delete_account(account_id: int):
     if not store.get_account(account_id):
         raise HTTPException(status_code=404, detail="账号不存在")
     store.delete_account(account_id)
+    schedule.sync()
     return {"ok": True}
 
 
@@ -213,6 +233,11 @@ def run_now():
 @api.get("/runs")
 def list_runs(limit: int = 30):
     return {"runs": store.list_runs(max(1, min(limit, 200)))}
+
+
+@api.get("/stats")
+def get_stats(days: int = 14):
+    return store.history_series(max(1, min(days, 90)))
 
 
 @api.get("/runs/{run_id}")

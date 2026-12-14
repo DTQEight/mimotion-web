@@ -51,7 +51,7 @@ class ScheduleManager:
             self.next_run = None
             if not settings.get("schedule_enabled"):
                 return None
-            hours = settings.get("hours") or []
+            hours = self._collect_hours(settings)
             if not hours:
                 return None
             nxt = self._calc_next(hours, settings, self.last_slot)
@@ -68,6 +68,19 @@ class ScheduleManager:
                 misfire_grace_time=600,
             )
             return nxt
+
+    def _collect_hours(self, settings) -> list:
+        """全局小时 ∪ 所有启用账号的自定义小时。"""
+        hours = set(settings.get("hours") or [])
+        for acc in self.store.list_accounts():
+            if not acc.get("enabled"):
+                continue
+            raw = str(acc.get("custom_hours") or "")
+            for item in raw.replace("，", ",").split(","):
+                item = item.strip()
+                if item.isdigit() and 0 <= int(item) <= 23:
+                    hours.add(int(item))
+        return sorted(hours)
 
     def _calc_next(self, hours, settings, exclude_slot=""):
         now = datetime.now(TZ)

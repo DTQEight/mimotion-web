@@ -7,8 +7,19 @@ import os
 import sqlite3
 import threading
 import time
+from datetime import datetime, timedelta
+
+import pytz
 
 from .crypto import decrypt_data, encrypt_data
+
+TZ = pytz.timezone("Asia/Shanghai")
+
+ACCOUNT_CUSTOM_COLUMNS = {
+    "custom_hours": "TEXT DEFAULT ''",
+    "custom_min_step": "INTEGER DEFAULT 0",
+    "custom_max_step": "INTEGER DEFAULT 0",
+}
 
 DEFAULT_SETTINGS = {
     "min_step": 18000,
@@ -47,7 +58,9 @@ class Store:
         with self.lock:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self._init_tables()
+            self._migrate_tables()
             self._init_settings()
+            self._backfill_history()
 
     # ---------- 加密 ----------
     def _load_key(self) -> bytes:
@@ -108,8 +121,41 @@ class Store:
                 summary TEXT DEFAULT '',
                 log TEXT DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS step_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER,
+                day TEXT,
+                step INTEGER,
+                created_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_step_history_account_day ON step_history(account_id, day);
             """
         )
+        self.conn.commit()
+
+    def _migrate_tables(self):
+        """对已存在的库补齐账号自定义配置列。"""
+        cols = {row["name"] for row in self.conn.execute("PRAGMA table_info(accounts)").fetchall()}
+        for name, ddl in ACCOUNT_CUSTOM_COLUMNS.items():
+            if name not in cols:
+                self.conn.execute(f"ALTER TABLE accounts ADD COLUMN {name} {ddl}")
+        self.conn.commit()
+
+    def _backfill_history(self):
+        """首次升级时用账号当天最后一次结果补一个趋势点，避免图表空白。"""
+        count = self.conn.execute("SELECT COUNT(*) AS c FROM step_history").fetchone()["c"]
+        if count:
+            return
+        today = datetime.now(TZ).strftime("%Y-%m-%d")
+        rows = self.conn.execute(
+            "SELECT id, last_step FROM accounts WHERE last_step IS NOT NULL AND last_run_at LIKE ?",
+            (today + "%",),
+        ).fetchall()
+        for row in rows:
+            self.conn.execute(
+                "INSERT INTO step_history(account_id, day, step, created_at) VALUES(?,?,?,?)",
+                (row["id"], today, row["last_step"], datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")),
+            )
         self.conn.commit()
 
     def _init_settings(self):
@@ -236,18 +282,66 @@ class Store:
         item.pop("password_enc", None)
         return item
 
-    def add_account(self, username: str, password: str, remark: str = "", enabled: bool = True) -> int:
+    @staticmethod
+    def normalize_hours(value) -> str:
+        """把小时列表/字符串规范成 "8,12,20"；非法输入返回空字符串。"""
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            items = value.replace("，", ",").split(",")
+        elif isinstance(value, (list, tuple, set)):
+            items = list(value)
+        else:
+            return ""
+        hours = set()
+        for item in items:
+            text = str(item).strip()
+            if not text:
+                continue
+            try:
+                hour = int(text)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= hour <= 23:
+                hours.add(hour)
+        if not hours:
+            return ""
+        return ",".join(str(h) for h in sorted(hours))
+
+    def add_account(
+        self,
+        username: str,
+        password: str,
+        remark: str = "",
+        enabled: bool = True,
+        custom_hours: str = "",
+        custom_min_step: int = 0,
+        custom_max_step: int = 0,
+    ) -> int:
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         with self.lock:
             cur = self.conn.execute(
-                "INSERT INTO accounts(username, password_enc, remark, enabled, created_at, updated_at) "
-                "VALUES(?,?,?,?,?,?)",
-                (username.strip(), self.encrypt(password), remark.strip(), 1 if enabled else 0, now, now),
+                "INSERT INTO accounts(username, password_enc, remark, enabled, created_at, updated_at, "
+                "custom_hours, custom_min_step, custom_max_step) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    username.strip(), self.encrypt(password), remark.strip(), 1 if enabled else 0, now, now,
+                    self.normalize_hours(custom_hours), int(custom_min_step or 0), int(custom_max_step or 0),
+                ),
             )
             self.conn.commit()
             return int(cur.lastrowid)
 
-    def update_account(self, account_id: int, username=None, password=None, remark=None, enabled=None):
+    def update_account(
+        self,
+        account_id: int,
+        username=None,
+        password=None,
+        remark=None,
+        enabled=None,
+        custom_hours=None,
+        custom_min_step=None,
+        custom_max_step=None,
+    ):
         old = self.get_account(account_id)
         fields, values = [], []
         if username is not None:
@@ -262,6 +356,15 @@ class Store:
         if enabled is not None:
             fields.append("enabled=?")
             values.append(1 if enabled else 0)
+        if custom_hours is not None:
+            fields.append("custom_hours=?")
+            values.append(self.normalize_hours(custom_hours))
+        if custom_min_step is not None:
+            fields.append("custom_min_step=?")
+            values.append(int(custom_min_step or 0))
+        if custom_max_step is not None:
+            fields.append("custom_max_step=?")
+            values.append(int(custom_max_step or 0))
         if fields:
             fields.append("updated_at=?")
             values.append(time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -286,6 +389,46 @@ class Store:
                  time.strftime("%Y-%m-%d %H:%M:%S"), account_id),
             )
             self.conn.commit()
+
+    # ---------- 步数历史 ----------
+    def add_history(self, account_id: int, step: int):
+        now = datetime.now(TZ)
+        with self.lock:
+            self.conn.execute(
+                "INSERT INTO step_history(account_id, day, step, created_at) VALUES(?,?,?,?)",
+                (account_id, now.strftime("%Y-%m-%d"), int(step), now.strftime("%Y-%m-%d %H:%M:%S")),
+            )
+            self.conn.commit()
+
+    def history_series(self, days: int = 14) -> dict:
+        days = max(1, min(int(days or 14), 90))
+        today = datetime.now(TZ).date()
+        day_list = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)]
+        start = day_list[0]
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT h.account_id, h.day, MAX(h.step) AS step FROM step_history h "
+                "WHERE h.day >= ? AND h.day <= ? GROUP BY h.account_id, h.day",
+                (start, day_list[-1]),
+            ).fetchall()
+            names = {
+                r["id"]: r["username"]
+                for r in self.conn.execute("SELECT id, username FROM accounts").fetchall()
+            }
+        by_account = {}
+        for r in rows:
+            by_account.setdefault(int(r["account_id"]), {})[r["day"]] = r["step"]
+        series = []
+        for account_id in sorted(by_account):
+            values = [by_account[account_id].get(day) for day in day_list]
+            series.append(
+                {
+                    "account_id": account_id,
+                    "username": names.get(account_id, f"账号{account_id}"),
+                    "values": values,
+                }
+            )
+        return {"days": day_list, "series": series}
 
     # ---------- token ----------
     def get_tokens(self, account_id: int) -> dict:
