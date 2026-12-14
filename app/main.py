@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """mimotion-web：NAS 自托管刷步服务（Web 管理端）。"""
 import hmac
+import json
 import os
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from typing import Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -28,13 +29,20 @@ def _session_token() -> str:
     return hmac.new(store.key, store.get_web_password_hash().encode("utf-8"), sha256).hexdigest()
 
 
-def _set_session(response: Response):
-    response.set_cookie(COOKIE_NAME, _session_token(), max_age=30 * 86400, httponly=True, samesite="lax")
+def _set_session(response: Response, secure: bool = False):
+    response.set_cookie(
+        COOKIE_NAME, _session_token(), max_age=30 * 86400, httponly=True, samesite="lax", secure=secure
+    )
 
 
 def _is_authed(request: Request) -> bool:
     token = request.cookies.get(COOKIE_NAME)
     return bool(token) and hmac.compare_digest(token, _session_token())
+
+
+def _is_https(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+    return proto == "https" or request.url.scheme == "https"
 
 
 def require_auth(request: Request):
@@ -57,6 +65,22 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="mimotion-web", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def force_https(request: Request, call_next):
+    """通过 Cloudflare 隧道用 http 访问时强制跳转 https。"""
+    visitor = request.headers.get("cf-visitor")
+    if visitor:
+        try:
+            scheme = json.loads(visitor).get("scheme", "")
+        except Exception:
+            scheme = ""
+        if scheme == "http":
+            return RedirectResponse(str(request.url.replace(scheme="https")), status_code=308)
+    return await call_next(request)
+
+
 api = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 
 app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
@@ -103,12 +127,12 @@ def session(request: Request):
 
 
 @app.post("/api/login")
-def login(payload: LoginIn, response: Response):
+def login(payload: LoginIn, request: Request, response: Response):
     if not payload.password or not hmac.compare_digest(
         store.hash_password(payload.password), store.get_web_password_hash()
     ):
         raise HTTPException(status_code=401, detail="密码错误")
-    _set_session(response)
+    _set_session(response, _is_https(request))
     return {"ok": True}
 
 
@@ -136,14 +160,14 @@ def get_status(tail: int = 300):
 
 
 @api.put("/settings")
-def save_settings(payload: dict, response: Response):
+def save_settings(payload: dict, request: Request, response: Response):
     payload = dict(payload or {})
     new_password = str(payload.pop("web_password", "") or "").strip()
     settings = store.save_settings(payload)
     schedule.sync()
     if new_password:
         store.set_web_password(new_password)
-        _set_session(response)
+        _set_session(response, _is_https(request))
     return {
         "settings": settings,
         "next_run": schedule.next_run_str(),
