@@ -611,13 +611,43 @@ $('#btn-refresh-runs').addEventListener('click', loadRuns);
 
 /* ---------------- 趋势 ---------------- */
 const TREND_COLORS = ['#2dd4bf', '#60a5fa', '#fbbf24', '#f472b6', '#a78bfa', '#34d399', '#fb923c', '#38bdf8'];
+const TREND_W = 760;
+const TREND_H = 300;
+const TREND_PAD = { l: 58, r: 20, t: 20, b: 36 };
 let trendData = null;
+let trendLayout = null;
 const trendHidden = new Set();
 
 function maskName(name) {
   const text = String(name ?? '');
   if (text.length > 8) return `${text.slice(0, 3)}****${text.slice(-4)}`;
   return text;
+}
+
+function fmtStep(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '-';
+  if (num >= 10000) return `${(num / 10000).toFixed(1)}万`;
+  return num.toLocaleString('zh-CN');
+}
+
+function smoothPath(points) {
+  if (!points.length) return '';
+  if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[i - 1] || points[i];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[i + 2] || p2;
+    const k = 0.16;
+    const c1x = p1.x + (p2.x - p0.x) * k;
+    const c1y = p1.y + (p2.y - p0.y) * k;
+    const c2x = p2.x - (p3.x - p1.x) * k;
+    const c2y = p2.y - (p3.y - p1.y) * k;
+    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
 }
 
 async function loadTrend() {
@@ -639,35 +669,44 @@ async function showTrend() {
   await loadTrend();
 }
 
+function hideTrendTooltip() {
+  const tip = $('#trend-tooltip');
+  if (tip) tip.classList.add('hidden');
+  const guide = $('#trend-guide');
+  if (guide) guide.classList.add('hidden');
+  $$('#trend-chart [data-hit-idx]').forEach((el) => el.classList.add('hidden'));
+}
+
 function renderTrend() {
   const svg = $('#trend-chart');
   const legend = $('#trend-legend');
   const emptyTip = $('#trend-empty');
   if (!trendData || !svg) return;
+  hideTrendTooltip();
 
   const days = trendData.days || [];
   const daysCount = days.length;
-  const W = 760;
-  const H = 300;
-  const padL = 58;
-  const padR = 18;
-  const padT = 16;
-  const padB = 32;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  const plotW = TREND_W - TREND_PAD.l - TREND_PAD.r;
+  const plotH = TREND_H - TREND_PAD.t - TREND_PAD.b;
   const stepX = daysCount > 1 ? plotW / (daysCount - 1) : 0;
+  const baseY = TREND_PAD.t + plotH;
 
-  const series = (trendData.series || []).map((item, i) => ({
-    id: Number(item.account_id),
-    name: maskName(item.username),
-    color: TREND_COLORS[i % TREND_COLORS.length],
-    values: item.values || [],
-  }));
+  const series = (trendData.series || []).map((item, i) => {
+    const values = item.values || [];
+    const lastVal = [...values].reverse().find((v) => v !== null && v !== undefined);
+    return {
+      id: Number(item.account_id),
+      name: maskName(item.username),
+      color: TREND_COLORS[i % TREND_COLORS.length],
+      values,
+      lastVal,
+    };
+  });
 
   legend.innerHTML = series
     .map(
       (s) => `<button type="button" class="trend-legend-item${trendHidden.has(s.id) ? ' off' : ''}" data-trend-id="${s.id}">
-        <i style="background:${s.color}"></i>${esc(s.name)}</button>`
+        <i style="background:${s.color}"></i><span>${esc(s.name)}</span><b>${fmtStep(s.lastVal)}</b></button>`
     )
     .join('');
 
@@ -686,58 +725,145 @@ function renderTrend() {
   emptyTip.classList.toggle('hidden', hasData);
   if (!hasData) {
     svg.innerHTML = '';
+    trendLayout = null;
     emptyTip.textContent = isHiddenAll ? '所有账号已隐藏，点击图例可重新显示。' : '暂无数据，成功执行后即可查看趋势。';
     return;
   }
   emptyTip.textContent = '暂无数据，成功执行后即可查看趋势。';
 
-  const yMax = Math.max(1000, Math.ceil(maxVal / 1000) * 1000);
-  const yFor = (v) => padT + plotH - (Number(v) / yMax) * plotH;
-  const xFor = (i) => padL + i * stepX;
+  const yMax = Math.max(2000, Math.ceil((maxVal * 1.12) / 1000) * 1000);
+  const yFor = (v) => TREND_PAD.t + plotH - (Number(v) / yMax) * plotH;
+  const xFor = (i) => TREND_PAD.l + i * stepX;
 
-  let out = '';
+  let defs = '';
+  visible.forEach((s) => {
+    defs += `<linearGradient id="tg-${s.id}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${s.color}" stop-opacity="0.26"></stop>
+      <stop offset="100%" stop-color="${s.color}" stop-opacity="0"></stop>
+    </linearGradient>`;
+  });
+
+  let out = `<defs>${defs}</defs>`;
   for (let i = 0; i <= 4; i += 1) {
-    const y = padT + (plotH * i) / 4;
-    const val = Math.round(yMax * (1 - i / 4));
-    out += `<line class="chart-grid" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"></line>`;
-    out += `<text class="chart-axis" x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end">${val}</text>`;
+    const y = TREND_PAD.t + (plotH * i) / 4;
+    out += `<line class="chart-grid" x1="${TREND_PAD.l}" y1="${y.toFixed(1)}" x2="${TREND_W - TREND_PAD.r}" y2="${y.toFixed(1)}"></line>`;
+    out += `<text class="chart-axis" x="${TREND_PAD.l - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end">${fmtStep(Math.round(yMax * (1 - i / 4)))}</text>`;
   }
 
-  const labelStep = Math.max(1, Math.ceil(daysCount / 7));
-  days.forEach((day, i) => {
-    if (i % labelStep !== 0) return;
-    out += `<text class="chart-axis" x="${xFor(i).toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(String(day).slice(5))}</text>`;
+  const labelStep = Math.max(1, Math.ceil(daysCount / 6));
+  const labelIdx = [];
+  for (let i = 0; i < daysCount; i += labelStep) labelIdx.push(i);
+  const lastIdx = daysCount - 1;
+  if (labelIdx[labelIdx.length - 1] !== lastIdx) {
+    if (lastIdx - labelIdx[labelIdx.length - 1] < Math.ceil(labelStep * 0.6)) labelIdx.pop();
+    labelIdx.push(lastIdx);
+  }
+  labelIdx.forEach((i) => {
+    out += `<text class="chart-axis" x="${xFor(i).toFixed(1)}" y="${TREND_H - 10}" text-anchor="middle">${esc(String(days[i]).slice(5))}</text>`;
   });
 
   visible.forEach((s) => {
-    const points = s.values.map((v, i) => {
-      if (v === null || v === undefined) return null;
+    const points = [];
+    s.values.forEach((v, i) => {
+      if (v === null || v === undefined) return;
       const num = Number(v);
-      if (!Number.isFinite(num)) return null;
-      return { x: xFor(i), y: yFor(num) };
+      if (!Number.isFinite(num)) return;
+      points.push({ x: xFor(i), y: yFor(num), i });
     });
-    let d = '';
-    let pen = false;
+
+    const segments = [];
+    let seg = [];
     points.forEach((p) => {
-      if (!p) {
-        pen = false;
-        return;
+      if (seg.length && p.i !== seg[seg.length - 1].i + 1) {
+        segments.push(seg);
+        seg = [];
       }
-      d += `${pen ? ' L ' : ' M '}${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-      pen = true;
+      seg.push(p);
     });
-    if (d) {
-      out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>`;
-    }
-    points.forEach((p, i) => {
-      if (!p) return;
-      out += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="${s.color}">
-        <title>${esc(String(days[i]).slice(5))} ${s.values[i]} 步</title></circle>`;
+    if (seg.length) segments.push(seg);
+
+    segments.forEach((segPoints) => {
+      if (segPoints.length < 2) return;
+      const line = smoothPath(segPoints);
+      const area = `${line} L ${segPoints[segPoints.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${segPoints[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`;
+      out += `<path d="${area}" fill="url(#tg-${s.id})" stroke="none"></path>`;
+      out += `<path class="trend-line" pathLength="1" d="${line}" stroke="${s.color}"></path>`;
+    });
+
+    points.forEach((p) => {
+      out += `<circle class="trend-point" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.6" fill="${s.color}"></circle>`;
+      out += `<circle class="trend-hit hidden" data-hit-idx="${p.i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${s.color}" stroke="#e6edf7" stroke-width="1.5"></circle>`;
     });
   });
 
+  out += `<line id="trend-guide" class="trend-guide hidden" x1="0" y1="${TREND_PAD.t}" x2="0" y2="${baseY}"></line>`;
+  out += `<rect id="trend-overlay" x="${TREND_PAD.l}" y="${TREND_PAD.t}" width="${plotW}" height="${plotH}" fill="transparent"></rect>`;
   svg.innerHTML = out;
+
+  trendLayout = { xs: days.map((_, i) => xFor(i)), days, series: visible };
 }
+
+function onTrendMove(e) {
+  if (!trendLayout) return;
+  const svg = $('#trend-chart');
+  const wrap = svg.closest('.chart-wrap');
+  const rect = svg.getBoundingClientRect();
+  const scaleX = TREND_W / rect.width;
+  const px = (e.clientX - rect.left) * scaleX;
+  const xs = trendLayout.xs;
+  if (!xs.length || px < xs[0] - 14 || px > xs[xs.length - 1] + 14) {
+    hideTrendTooltip();
+    return;
+  }
+
+  let idx = 0;
+  let best = Infinity;
+  xs.forEach((x, i) => {
+    const dist = Math.abs(x - px);
+    if (dist < best) {
+      best = dist;
+      idx = i;
+    }
+  });
+
+  const guide = $('#trend-guide');
+  if (guide) {
+    guide.setAttribute('x1', xs[idx].toFixed(1));
+    guide.setAttribute('x2', xs[idx].toFixed(1));
+    guide.classList.remove('hidden');
+  }
+  svg.querySelectorAll('[data-hit-idx]').forEach((el) => {
+    el.classList.toggle('hidden', Number(el.dataset.hitIdx) !== idx);
+  });
+
+  const rows = trendLayout.series
+    .filter((s) => s.values[idx] !== null && s.values[idx] !== undefined)
+    .map(
+      (s) => `<div class="tt-row"><i style="background:${s.color}"></i><span>${esc(s.name)}</span><b>${Number(
+        s.values[idx]
+      ).toLocaleString('zh-CN')}</b></div>`
+    )
+    .join('');
+
+  const tip = $('#trend-tooltip');
+  tip.innerHTML = `<div class="tt-date">${esc(trendLayout.days[idx])}</div>${
+    rows || '<div class="tt-empty">当天无记录</div>'
+  }`;
+  tip.classList.remove('hidden');
+
+  const wrapRect = wrap.getBoundingClientRect();
+  const tipW = tip.offsetWidth;
+  const tipH = tip.offsetHeight;
+  let left = e.clientX - wrapRect.left + 16;
+  let top = e.clientY - wrapRect.top + 14;
+  if (left + tipW > wrapRect.width - 8) left = Math.max(8, wrapRect.width - tipW - 8);
+  if (top + tipH > wrapRect.height - 8) top = Math.max(8, wrapRect.height - tipH - 8);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+$('#trend-chart').addEventListener('mousemove', onTrendMove);
+$('#trend-chart').addEventListener('mouseleave', hideTrendTooltip);
 
 $('#trend-legend').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-trend-id]');
